@@ -34,6 +34,7 @@ use crate::virtualization_service::{
     CallingPartition, VirtualizationService, check_use_custom_virtual_machine, find_partition,
 };
 use crate::{get_calling_pid, get_calling_uid};
+use vm_profiles::cpu_utils::get_num_cpus;
 use vm_profiles::{CpuTopology, VCpuTopologyConfig, VmSchedProfile};
 
 pub use aidl::VirtualMachineCallbacks;
@@ -516,7 +517,9 @@ pub(crate) fn create_vm_internal(
 
     let sched_profile = match vm_profile {
         Some(vm_profile) => BorrowedOrOwned::Borrowed(&vm_profile.sched),
-        None => BorrowedOrOwned::Owned(from_aidl_cpu_options(&config.cpuOptions)),
+        None => BorrowedOrOwned::Owned(
+            from_aidl_cpu_options(&config.cpuOptions).or_service_specific_exception(-1)?,
+        ),
     };
     let sched_profile = sched_profile
         .as_ref()
@@ -1052,26 +1055,50 @@ pub(crate) fn check_memory_share_supported() -> binder::Result<()> {
 
 // The ..Default::default() is added to simplify future updates to the vm_profiles schema.
 #[allow(clippy::needless_update)]
-fn from_aidl_cpu_options(cpu_options: &I::CpuOptions) -> VmSchedProfile {
+/// DiamaneOS: an explicit vCPU count must be at least one and at most the host's CPUs.
+fn checked_cpu_count(count: i32, host: usize) -> Result<usize> {
+    match usize::try_from(count) {
+        Ok(n) if n >= 1 && n <= host => Ok(n),
+        _ => bail!("invalid vCPU count {count}: it must be from 1 to {host}"),
+    }
+}
+
+fn from_aidl_cpu_options(cpu_options: &I::CpuOptions) -> Result<VmSchedProfile> {
     match cpu_options.cpuTopology {
-        I::CpuTopology::MatchHost(_) => VmSchedProfile {
+        I::CpuTopology::MatchHost(_) => Ok(VmSchedProfile {
             cpu_topology: CpuTopology::MatchHost,
             // Currently CpuTopology::MatchHost implies virtcpufreq feature.
             // TODO(ioffe): this should be specified in the aidl as well.
             use_virtfreq: true,
             boost_uclamp: cpu_options.boostUclamp,
             ..Default::default()
-        },
-        I::CpuTopology::CpuCount(count) => VmSchedProfile {
+        }),
+        // DiamaneOS: raw VMs may ask for a vCPU count (VirtualMachineCustomImageConfig.setCpuCount). One
+        // vCPU, upstream's only use, never needs the host's CPU count.
+        I::CpuTopology::CpuCount(1) => Ok(VmSchedProfile {
             cpu_topology: CpuTopology::VCpuTopology(VCpuTopologyConfig {
-                num_cpus: count.try_into().unwrap(),
+                num_cpus: 1,
                 vcpu_affinity: None,
                 ..Default::default()
             }),
             use_virtfreq: false,
             boost_uclamp: cpu_options.boostUclamp,
             ..Default::default()
-        },
+        }),
+        I::CpuTopology::CpuCount(count) => {
+            let host = get_num_cpus().context("can't get number of CPUs")?;
+            let num_cpus = checked_cpu_count(count, host)?;
+            Ok(VmSchedProfile {
+                cpu_topology: CpuTopology::VCpuTopology(VCpuTopologyConfig {
+                    num_cpus,
+                    vcpu_affinity: None,
+                    ..Default::default()
+                }),
+                use_virtfreq: false,
+                boost_uclamp: cpu_options.boostUclamp,
+                ..Default::default()
+            })
+        }
     }
 }
 
@@ -1081,6 +1108,17 @@ mod tests {
     use super::*;
     use crate::virtualization_service::find_partition;
     use std::path::Path;
+
+    #[test]
+    fn test_checked_cpu_count() {
+        assert_eq!(checked_cpu_count(1, 8).unwrap(), 1);
+        assert_eq!(checked_cpu_count(2, 8).unwrap(), 2);
+        assert_eq!(checked_cpu_count(8, 8).unwrap(), 8);
+        assert!(checked_cpu_count(0, 8).is_err());
+        assert!(checked_cpu_count(-1, 8).is_err());
+        assert!(checked_cpu_count(9, 8).is_err());
+        assert!(checked_cpu_count(i32::MAX, 8).is_err());
+    }
 
     #[test]
     fn test_is_allowed_label_for_partition() -> Result<()> {
