@@ -26,6 +26,8 @@ mod secretkeeper;
 mod selinux;
 mod virtualization_service;
 mod virtualmachine;
+#[cfg(target_arch = "aarch64")]
+mod vm_pool;
 
 use crate::virtualization_service::VirtualizationService;
 use anyhow::{Result, bail};
