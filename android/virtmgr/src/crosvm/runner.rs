@@ -21,6 +21,7 @@ use command_fds::CommandFdExt;
 use libc::{_SC_CLK_TCK, sysconf};
 use log::{debug, info, warn};
 use regex::{Captures, Regex};
+use rustutils::android::system_properties;
 use shared_child::SharedChild;
 use std::fs::read_to_string;
 use std::io;
@@ -264,7 +265,11 @@ pub(crate) fn maybe_run_virtiosnd(config: &CrosvmConfig) -> io::Result<Option<Sh
 }
 
 /// Starts an instance of `crosvm` to manage a new VM.
-pub(crate) fn run_vm(command: CrosvmCommand) -> Result<SharedChild, Error> {
+pub(crate) fn run_vm(
+    command: CrosvmCommand,
+    vm_name: &str,
+    launch: &crate::launch_evidence::LaunchEvidence,
+) -> Result<SharedChild, Error> {
     let binary_path = if command.use_crosvm_minimal { CROSVM_MINIMAL_PATH } else { CROSVM_PATH };
     let mut cmd = Command::new(binary_path);
 
@@ -274,7 +279,17 @@ pub(crate) fn run_vm(command: CrosvmCommand) -> Result<SharedChild, Error> {
 
     print_crosvm_args(&cmd);
 
+    // DiamaneOS only a debuggable decoder can force the no-child failure boundary.
+    if crate::launch_debug::before_child(
+        vm_name,
+        cmd.get_args(),
+        system_properties::read_bool("ro.debuggable", false).unwrap_or(false),
+    ) {
+        bail!("debug forced crosvm launch failure before child creation");
+    }
     let result = SharedChild::spawn(&mut cmd)?;
+    // DiamaneOS record before any post-spawn work can fail.
+    launch.child_created();
     debug!("Spawned crosvm({}).", result.id());
     Ok(result)
 }
