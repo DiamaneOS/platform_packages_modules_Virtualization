@@ -1385,6 +1385,9 @@ pub struct RunContext<'a> {
     pub ramdump_mib: u32,
     pub start_suspended: bool,
     pub sched_profile: &'a VmSchedProfile,
+    /// DiamaneOS: the filesystem VM host that asks for this VM, if any, named once from its domain
+    /// (fsvm_client.rs).
+    pub diamaneos_fsvm: Option<crate::fsvm_client::FsvmCaller>,
 }
 
 pub type Cleaner = dyn FnOnce(&CleanerContext) -> Result<()> + Send;
