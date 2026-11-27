@@ -183,7 +183,7 @@ impl VmState {
             config.command.add_control_socket_arg(control_sock);
 
             // If this fails and returns an error, `self` will be left in the `Failed` state.
-            let child = Arc::new(runner::run_vm(config.command)?);
+            let child = Arc::new(runner::run_vm(config.command, &config.name, &instance.launch_evidence)?);
             // The USB watcher list is registered with virtualizationservice from
             // registerGuestAgent (in virtualmachine/aidl.rs) once the guest agent reports in,
             // because crosvm's XHCI emulation can't deliver port events until the guest
@@ -427,6 +427,8 @@ impl SharedMemoryHandler {
 pub struct VmInstance {
     /// The current state of the VM.
     pub vm_state: Mutex<VmState>,
+    // DiamaneOS evidence survives failed start and failed stop.
+    pub launch_evidence: crate::launch_evidence::LaunchEvidence,
     /// Condvar that is notified when `vm_state` changes.
     vm_state_changed_condvar: Condvar,
     /// Whether this VmInstance requires VirtualMachineService
@@ -522,6 +524,8 @@ impl VmInstance {
         let instance = VmInstance {
             vm_state: Mutex::new(VmState::NotStarted { config: Box::new(config) }),
             vm_state_changed_condvar: Condvar::new(),
+            // DiamaneOS per-instance receipt starts without a completed request.
+            launch_evidence: Default::default(),
             requires_vm_service,
             vm_service: Mutex::new(None),
             cid,
@@ -607,6 +611,8 @@ impl VmInstance {
         match &result {
             Err(e) => error!("Error waiting for crosvm({}) instance to die: {}", child.id(), e),
             Ok(status) => {
+                // DiamaneOS successful wait is positive child-exit evidence.
+                self.launch_evidence.child_exit_observed();
                 info!("crosvm({}) exited with status {}", child.id(), status);
                 if let Some(exit_status_code) = status.code() {
                     if exit_status_code == runner::CROSVM_WATCHDOG_REBOOT_STATUS {
@@ -994,7 +1000,18 @@ impl VmInstance {
                     Err(mpsc::SendError(())) => {} // success!
                 }
             }
-            VmState::NotStarted { .. } | VmState::Dead | VmState::Failed => {
+            // DiamaneOS consume an unstarted instance before releasing its global registration.
+            VmState::NotStarted { .. } => {
+                *vm_state_mg = VmState::Failed;
+                self.launch_evidence.cancel_unstarted();
+                drop(vm_state_mg);
+                crate::launch_cleanup::retire_never_launched(self);
+            }
+            VmState::Failed if self.launch_evidence.outcome() == crate::launch_evidence::Outcome::NeverLaunched => {
+                drop(vm_state_mg);
+                crate::launch_cleanup::retire_never_launched(self);
+            }
+            VmState::Dead | VmState::Failed => {
                 drop(vm_state_mg); // make sure self.vm_state is not held
 
                 // TODO: if it were ever running, we may still need to join
