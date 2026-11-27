@@ -44,10 +44,12 @@ use semver::{Version, VersionReq};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::num::NonZeroU32;
 use std::os::unix::io::{AsRawFd, OwnedFd};
+use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Instant;
 use vm_profiles::CpuTopology;
 
 /// Version of the platform that crosvm currently implements. The format follows SemVer. This
@@ -77,6 +79,8 @@ pub struct CrosvmCommand {
     pub(crate) cleaners: Option<HashMap<String, Box<Cleaner>>>,
     pub(crate) balloon_enabled: bool,
     pub(crate) use_crosvm_minimal: bool,
+    // DiamaneOS: the lines this VM's console and log may still put in the log (guest_log.rs).
+    guest_log_rate: Arc<crate::guest_log::Rate>,
 }
 
 impl CrosvmCommand {
@@ -112,6 +116,7 @@ impl CrosvmCommand {
             cleaners: Some(HashMap::new()),
             balloon_enabled: false,
             use_crosvm_minimal: Self::should_use_crosvm_minimal(&context),
+            guest_log_rate: Arc::new(crate::guest_log::Rate::new(Instant::now())),
         };
         command
             .arg("--extended-status")
@@ -511,13 +516,15 @@ impl CrosvmCommand {
     fn add_console_arg(&mut self, context: &RunContext) -> Result<()> {
         // If user has provided an FD for console_out, let them read from it. Otherwise, we read
         // the console output from the VM and emit it over to logcat.
-        let (out_fd, read_file) = match context.console_out {
-            Some(pfd) => (Some(pfd.as_ref().try_clone()?), None),
-            None => {
+        // DiamaneOS: both streams use the tested output selection and argument formatter.
+        let (out_fd, read_file) = crate::guest_log::output(
+            context.console_out.map(|pfd| pfd.as_ref().try_clone()).transpose()?,
+            system_properties::read_bool("ro.debuggable", false),
+            || -> Result<(OwnedFd, File)> {
                 let (read_fd, write_fd) = create_pipe()?;
-                (Some(write_fd.into()), Some(read_fd))
-            }
-        };
+                Ok((write_fd.into(), read_fd))
+            },
+        )?;
 
         let in_fd = context.console_in.map(|pfd| pfd.as_ref().try_clone()).transpose()?;
 
@@ -535,9 +542,9 @@ impl CrosvmCommand {
             self.args(["--params", "console=hvc0"]);
         }
 
-        let out_args = out_fd.map_or("type=sink".to_string(), |fd| {
-            format!("type=file,path={}", self.add_preserved_fd(fd))
-        });
+        let out_args = crate::guest_log::output_arg(
+            out_fd.map(|fd| self.add_preserved_fd(fd).to_string()),
+        );
 
         let in_args =
             in_fd.map_or("".to_string(), |fd| format!(",input={}", self.add_preserved_fd(fd)));
@@ -554,7 +561,9 @@ impl CrosvmCommand {
             if in_device == CONSOLE_HVC0 { &in_args } else { "" }
         ));
 
-        let thread = read_file.map(|f| Self::logger_thread(f, format!("Console({})", context.cid)));
+        let rate = self.guest_log_rate.clone();
+        let thread =
+            read_file.map(|f| Self::logger_thread(f, format!("Console({})", context.cid), rate));
         let cleaner = move |_: &CleanerContext| {
             thread.map(JoinHandle::join);
             Ok(())
@@ -564,17 +573,19 @@ impl CrosvmCommand {
     }
 
     fn add_log_arg(&mut self, context: &RunContext) -> Result<()> {
-        let (out_fd, read_file) = match context.log_out {
-            Some(pfd) => (Some(pfd.as_ref().try_clone()?), None),
-            None => {
+        // DiamaneOS: both streams use the tested output selection and argument formatter.
+        let (out_fd, read_file) = crate::guest_log::output(
+            context.log_out.map(|pfd| pfd.as_ref().try_clone()).transpose()?,
+            system_properties::read_bool("ro.debuggable", false),
+            || -> Result<(OwnedFd, File)> {
                 let (read_fd, write_fd) = create_pipe()?;
-                (Some(write_fd.into()), Some(read_fd))
-            }
-        };
+                Ok((write_fd.into(), read_fd))
+            },
+        )?;
 
-        let out_args = out_fd.map_or("type=sink".to_string(), |fd| {
-            format!("type=file,path={}", self.add_preserved_fd(fd))
-        });
+        let out_args = crate::guest_log::output_arg(
+            out_fd.map(|fd| self.add_preserved_fd(fd).to_string()),
+        );
 
         // dev/hvc2
         self.arg(format!(
@@ -582,7 +593,8 @@ impl CrosvmCommand {
                     max-queue-sizes=[{CONSOLE_RX_QUEUE_SIZE},{CONSOLE_TX_QUEUE_SIZE}]"
         ));
 
-        let thread = read_file.map(|f| Self::logger_thread(f, format!("Log({})", context.cid)));
+        let rate = self.guest_log_rate.clone();
+        let thread = read_file.map(|f| Self::logger_thread(f, format!("Log({})", context.cid), rate));
         let cleaner = move |_: &CleanerContext| {
             thread.map(JoinHandle::join);
             Ok(())
@@ -591,36 +603,21 @@ impl CrosvmCommand {
         Ok(())
     }
 
-    fn logger_thread(read_from: File, tag: String) -> JoinHandle<()> {
+    fn logger_thread(
+        read_from: File,
+        tag: String,
+        rate: Arc<crate::guest_log::Rate>,
+    ) -> JoinHandle<()> {
         std::thread::Builder::new()
             .name("logger".to_string())
             .spawn(move || {
-                use std::io::BufRead;
-                let mut reader = std::io::BufReader::new(read_from);
-                let mut buf = vec![];
-                loop {
-                    buf.clear();
-                    buf.shrink_to(1024);
-                    match reader.read_until(b'\n', &mut buf) {
-                        Ok(0) => {
-                            info!("{}: EOF", &tag);
-                            return;
-                        }
-                        Ok(_size) => {
-                            if buf.last() == Some(&b'\n') {
-                                buf.pop();
-                                // Logs sent via TTY usually end lines with "\r\n".
-                                if buf.last() == Some(&b'\r') {
-                                    buf.pop();
-                                }
-                            }
-                            info!("{}: {}", &tag, &String::from_utf8_lossy(&buf));
-                        }
-                        Err(e) => {
-                            error!("Could not read console pipe: {e:?}");
-                            return;
-                        }
-                    };
+                // DiamaneOS: a fixed buffer, each line cut at a bound and the VM's lines rate-limited
+                // (guest_log.rs).
+                match crate::guest_log::pump(read_from, &rate, Instant::now, |line| {
+                    info!("{}: {}", &tag, line)
+                }) {
+                    Ok(()) => info!("{}: EOF", &tag),
+                    Err(e) => error!("Could not read console pipe: {e:?}"),
                 }
             })
             .expect("Failed to create logger thread")
@@ -710,8 +707,16 @@ impl CrosvmCommand {
                 let header = temp_dir.join(format!("composite-{index}-header.img"));
                 let footer = temp_dir.join(format!("composite-{index}-footer.img"));
 
+                // DiamaneOS: the filesystem instance FD is manager-created before any image probe.
+                let private_partitions;
+                let partitions = if context.diamaneos_fsvm.is_some() {
+                    private_partitions = crate::fsvm_instance::partitions(&disk.partitions, temp_dir)?;
+                    &private_partitions
+                } else {
+                    &disk.partitions
+                };
                 let (image, partition_files) = composite::make_composite_image(
-                    &disk.partitions,
+                    partitions,
                     &zero_filler,
                     &composite,
                     &header,
@@ -737,13 +742,15 @@ impl CrosvmCommand {
 
             // DiamaneOS: a vold block device (an SD card or USB drive) and an app's OBB image are always raw. Their
             // first bytes come from whoever made the card or the image and must never make crosvm parse them as
-            // qcow2, composite or sparse. A file whose label cannot be read is opened raw too.
+            // qcow2, composite or sparse. Every disk of a filesystem VM is raw, whatever its label (an OBB on a card
+            // is labelled fuse), and so is a file whose label cannot be read.
+            let fsvm = context.diamaneos_fsvm.is_some();
             let label = disk
                 .image
                 .as_ref()
                 .map(|f| crate::selinux::getfilecon(f).ok().and_then(|c| c.selinux_type().ok().map(String::from)));
             let raw_only = match &label {
-                Some(l) => raw_only_for(l.as_deref()),
+                Some(l) => raw_only_for(l.as_deref(), fsvm),
                 None => false,
             };
             let path = self.add_preserved_fd(image);
@@ -751,31 +758,21 @@ impl CrosvmCommand {
                 format!("path={},ro={},lock=false,dontcache=true", path, !disk.writable);
             // DiamaneOS: a filesystem VM's writable card goes past Android's page cache (O_DIRECT), so what the VM
             // writes, and every flush it sends (fdatasync), is on the card and not in a cache a pulled card loses.
-            if disk.writable && matches!(&label, Some(Some(l)) if l == "vold_device") {
+            if fsvm && disk.writable && matches!(&label, Some(Some(l)) if l == "vold_device") {
                 block_arg.push_str(",direct=true");
             }
             if raw_only {
                 block_arg.push_str(",raw=true");
                 // DiamaneOS: keep a disk's 4096-byte logical blocks, so that the VM reads its table as written.
                 // Only a block device is asked: an OBB image is a file, and the ioctl on it would only fail, after
-                // an SELinux denial (the VM manager holds BLKSSZGET on vold's block devices only).
-                let blk = disk.image.as_ref().filter(|f| {
-                    use std::os::fd::AsRawFd as _;
-                    // SAFETY: every field of stat is valid as zero.
-                    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                    let fd: &std::os::fd::OwnedFd = (*f).as_ref();
-                    // SAFETY: fstat writes the stat struct, the descriptor stays open meanwhile.
-                    let r = unsafe { libc::fstat(fd.as_raw_fd(), &mut st) };
-                    r == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFBLK
-                });
-                if let Some(f) = blk {
-                    use std::os::fd::AsRawFd as _;
-                    const BLKSSZGET: libc::c_ulong = 0x1268;
-                    let mut size: libc::c_int = 0;
-                    // SAFETY: BLKSSZGET writes one int through the pointer. The descriptor stays open meanwhile.
-                    let r = unsafe { libc::ioctl(f.as_ref().as_raw_fd(), BLKSSZGET as _, &mut size) };
-                    if r == 0 && size == 4096 {
-                        block_arg.push_str(",block_size=4096");
+                // an SELinux denial (the VM manager holds BLKSSZGET on vold's block devices only). A block device
+                // whose block size cannot be read or given to the guest as it is gets no VM (fsvm_client.rs).
+                if let Some(image) = disk.image.as_ref() {
+                    let fd: &OwnedFd = image.as_ref();
+                    let size = crate::fsvm_client::block_size(is_block_device(fd), || logical_block_size(fd))
+                        .map_err(|e| anyhow!("disk {index}: {e}"))?;
+                    if let Some(size) = size {
+                        block_arg.push_str(&format!(",block_size={size}"));
                     }
                 }
             }
@@ -1240,6 +1237,7 @@ mod tests {
             start_suspended: false,
             shared_paths: Vec::new(),
             sched_profile,
+            diamaneos_fsvm: None,
         }
     }
 
@@ -1251,6 +1249,7 @@ mod tests {
             cleaners: Some(HashMap::new()),
             balloon_enabled: false,
             use_crosvm_minimal: false,
+            guest_log_rate: Arc::new(crate::guest_log::Rate::new(Instant::now())),
         }
     }
 
@@ -1389,12 +1388,35 @@ mod tests {
     }
 }
 
-/// DiamaneOS: whether a disk with this label (None: unreadable) must be opened raw, never parsed as an image format.
-fn raw_only_for(label: Option<&str>) -> bool {
-    match label {
-        Some(t) => t == "vold_device" || t == "media_rw_data_file" || t == "fuse",
-        None => true,
+/// DiamaneOS: whether a descriptor is a block device.
+fn is_block_device(fd: &OwnedFd) -> std::result::Result<bool, String> {
+    // SAFETY: every field of stat is valid as zero.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fstat writes the stat struct, the descriptor stays open meanwhile.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().to_string());
     }
+    Ok((st.st_mode & libc::S_IFMT) == libc::S_IFBLK)
+}
+
+/// DiamaneOS: a block device's logical block size (BLKSSZGET).
+fn logical_block_size(fd: &OwnedFd) -> std::result::Result<i32, String> {
+    const BLKSSZGET: libc::c_ulong = 0x1268;
+    let mut size: libc::c_int = 0;
+    // SAFETY: BLKSSZGET writes one int through the pointer. The descriptor stays open meanwhile.
+    if unsafe { libc::ioctl(fd.as_raw_fd(), BLKSSZGET as _, &mut size) } != 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    Ok(size)
+}
+
+/// DiamaneOS: whether a disk with this label (None: unreadable) must be opened raw, never parsed as an image format.
+fn raw_only_for(label: Option<&str>, filesystem_vm: bool) -> bool {
+    filesystem_vm
+        || match label {
+            Some(t) => t == "vold_device" || t == "media_rw_data_file" || t == "fuse",
+            None => true,
+        }
 }
 
 #[cfg(test)]
@@ -1404,9 +1426,14 @@ mod diamaneos_raw_tests {
     #[test]
     fn disks_from_cards_and_apps_are_raw() {
         for l in ["vold_device", "media_rw_data_file", "fuse"] {
-            assert!(raw_only_for(Some(l)), "{l}");
+            assert!(raw_only_for(Some(l), false), "{l}");
         }
-        assert!(raw_only_for(None));
-        assert!(!raw_only_for(Some("virtualizationservice_data_file")));
+        assert!(raw_only_for(None, false));
+        assert!(!raw_only_for(Some("virtualizationservice_data_file"), false));
+        // A filesystem VM's disks are raw whatever the label.
+        for l in ["vold_device", "media_rw_data_file", "fuse", "virtualizationservice_data_file", "app_data_file"] {
+            assert!(raw_only_for(Some(l), true), "{l}");
+        }
+        assert!(raw_only_for(None, true));
     }
 }

@@ -34,6 +34,8 @@ use crate::virtualization_service::{
     CallingPartition, VirtualizationService, check_use_custom_virtual_machine, find_partition,
 };
 use crate::{get_calling_pid, get_calling_uid};
+// DiamaneOS: the filesystem VM's hosts (fsvm_client.rs).
+use crate::fsvm_client::{self, FsvmCaller};
 use vm_profiles::cpu_utils::get_num_cpus;
 use vm_profiles::{CpuTopology, VCpuTopologyConfig, VmSchedProfile};
 
@@ -340,6 +342,13 @@ pub(crate) fn create_vm_internal(
 
     let caller_secontext = getprevcon().or_service_specific_exception(-1)?;
     info!("callers secontext: {caller_secontext}");
+    // DiamaneOS: the filesystem VM's hosts, named once from their domain (fsvm_client.rs).
+    let fsvm = FsvmCaller::from_domain(caller_secontext.selinux_type().or_service_specific_exception(-1)?);
+
+    // DiamaneOS: reject the original app variant before config conversion or payload access.
+    fsvm_client::check_variant(fsvm, matches!(config, I::VirtualMachineConfig::AppConfig(_)))
+        .map_err(|e| anyhow!(e))
+        .or_service_specific_exception(-1)?;
 
     // Allocating VM context checks the MANAGE_VIRTUAL_MACHINE permission.
     let (cid, temporary_directory) = if cfg!(early) {
@@ -399,6 +408,21 @@ pub(crate) fn create_vm_internal(
     };
     let config = config.as_ref();
     *is_protected = config.protectedVm;
+
+    // DiamaneOS: a filesystem VM host's request has one shape only (fsvm_client.rs).
+    if let Some(caller) = fsvm {
+        let disks: Vec<_> = config
+            .disks
+            .iter()
+            .map(|d| fsvm_client::DiskShape {
+                whole_image: d.image.is_some() && d.partitions.is_empty(),
+                partitions: d.partitions.iter().map(|p| p.label.as_str()).collect(),
+            })
+            .collect();
+        fsvm_client::check_request(caller, is_app_config, config.protectedVm, &disks)
+            .map_err(|e| anyhow!(e))
+            .or_service_specific_exception(-1)?;
+    }
 
     if !config.teeServices.is_empty() {
         if !config.protectedVm {
@@ -478,7 +502,7 @@ pub(crate) fn create_vm_internal(
             .iter()
             .filter_map(|disk| disk.image.as_ref().map(|image| (image, disk.writable)))
             .try_for_each(|(image, writable)| {
-                check_label_for_disk(image, writable, calling_partition, &caller_secontext)
+                check_label_for_disk(image, writable, calling_partition, fsvm)
             })
             .or_service_specific_exception(-1)?;
         config
@@ -546,6 +570,7 @@ pub(crate) fn create_vm_internal(
         ramdump_mib,
         start_suspended,
         sched_profile: &sched_profile,
+        diamaneos_fsvm: fsvm,
     };
     let command = CrosvmCommand::build_from(context).or_service_specific_exception(-1)?;
 
@@ -870,21 +895,19 @@ pub(crate) fn check_label_for_kernel_files(
     }
     Ok(())
 }
-/// DiamaneOS: disks the filesystem VM's hosts may pass besides the usual labels.
+/// DiamaneOS: disks the filesystem VM's hosts may pass besides the usual labels. The filesystem VM's kernel parses
+/// them so that Android's does not, and they hold no code the VM runs: fsvmd the block device of an SD card or USB
+/// drive (`vold_device`), fsvmd_obb an app's OBB image, read-only, from shared storage (`media_rw_data_file`) or from
+/// a card, opened below the card's FUSE mount (`fuse`). crosvm opens all of them raw (crosvm/args.rs).
 fn check_label_for_disk(
     file: &impl AsRawFd,
     writable: bool,
     calling_partition: CallingPartition,
-    caller: &SeContext,
+    fsvm: Option<FsvmCaller>,
 ) -> Result<()> {
     let context = getfilecon(file)?;
-    let ftype = context.selinux_type()?;
-    let ctype = caller.selinux_type()?;
-    if ctype == "fsvmd" && ftype == "vold_device" {
-        return Ok(());
-    }
-    if ctype == "fsvmd_obb" && !writable && (ftype == "media_rw_data_file" || ftype == "fuse") {
-        return Ok(());
+    if let Some(caller) = fsvm {
+        return fsvm_client::disk_label(caller, context.selinux_type()?, writable).map_err(|e| anyhow!(e));
     }
     check_label_is_allowed(&context, calling_partition).with_context(|| "disk image file invalid")
 }
