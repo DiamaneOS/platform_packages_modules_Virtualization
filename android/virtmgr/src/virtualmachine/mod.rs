@@ -475,8 +475,10 @@ pub(crate) fn create_vm_internal(
         config
             .disks
             .iter()
-            .flat_map(|disk| disk.image.as_ref())
-            .try_for_each(|image| check_label_for_file(image, "disk image", calling_partition))
+            .filter_map(|disk| disk.image.as_ref().map(|image| (image, disk.writable)))
+            .try_for_each(|(image, writable)| {
+                check_label_for_disk(image, writable, calling_partition, &caller_secontext)
+            })
             .or_service_specific_exception(-1)?;
         config
             .disks
@@ -865,6 +867,25 @@ pub(crate) fn check_label_for_kernel_files(
     }
     Ok(())
 }
+/// DiamaneOS: disks the filesystem VM's hosts may pass besides the usual labels.
+fn check_label_for_disk(
+    file: &impl AsRawFd,
+    writable: bool,
+    calling_partition: CallingPartition,
+    caller: &SeContext,
+) -> Result<()> {
+    let context = getfilecon(file)?;
+    let ftype = context.selinux_type()?;
+    let ctype = caller.selinux_type()?;
+    if ctype == "fsvmd" && ftype == "vold_device" {
+        return Ok(());
+    }
+    if ctype == "fsvmd_obb" && !writable && (ftype == "media_rw_data_file" || ftype == "fuse") {
+        return Ok(());
+    }
+    check_label_is_allowed(&context, calling_partition).with_context(|| "disk image file invalid")
+}
+
 pub(crate) fn check_label_for_file(
     file: &impl AsRawFd,
     name: &str,
