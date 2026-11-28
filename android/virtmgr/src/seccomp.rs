@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! DiamaneOS: the VM manager's seccomp filter. virtmgr serves its client, the guest's
+//! DiamaneOS: the VM manager's seccomp filter, virtmgr's and early_virtmgr's (the same program
+//! for early VMs, built with cfg early, which leaves out paths but adds none: its list is this
+//! one). virtmgr serves its client, the guest's
 //! VirtualMachineService over vsock and every VM's crosvm, and starts a crosvm for each VM for as
 //! long as it lives, so there is no point after its last exec. It installs this filter in main
 //! after its setup and before it tells the client it is ready, on every thread (TSYNC). From then
@@ -32,9 +34,10 @@
 //! thread first uses a descriptor above 127).
 //!
 //! no_new_privs keeps crosvm's CAP_SYS_NICE: under no_new_privs the kernel limits the capabilities
-//! a file grants to what the parent holds, and virtmgr holds CAP_SYS_NICE itself. It does block the
-//! SELinux domain change to crosvm unless process2 nnp_transition is allowed, which
-//! vendor_diamaneos allows from each VM manager domain to the crosvm domains
+//! a file grants to what the parent holds, and virtmgr holds CAP_SYS_NICE itself (early_virtmgr
+//! from its client, which early VMs require to hold it). It does block the SELinux domain change to
+//! crosvm unless process2 nnp_transition is allowed, which vendor_diamaneos allows from each VM
+//! manager domain, early ones included, to the crosvm domains
 //! (sepolicy/system_ext/private/vm_filters.te). It grants no new domain change.
 //!
 //! Anything else kills the process on user builds (KILL_ON_USER_BUILDS): the client sees its VM
@@ -444,8 +447,8 @@ fn install_tsync(filter: &[Insn]) -> Result<()> {
 pub const KILL_ON_USER_BUILDS: bool = true;
 
 /// The user-build action as text in the program: the start line names it, and the image check of
-/// diamaneos-tools (vm-filters-kill-on-user-builds) reads it from the built virtmgr. `action` reads
-/// it too, so it stays in the program.
+/// diamaneos-tools (vm-filters-kill-on-user-builds) reads it from the built virtmgr and
+/// early_virtmgr. `action` reads it too, so it stays in the program.
 pub const USER_BUILDS: &str = if KILL_ON_USER_BUILDS {
     "DiamaneOS seccomp filter: user builds kill"
 } else {
