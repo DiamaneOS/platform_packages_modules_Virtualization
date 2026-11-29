@@ -830,7 +830,13 @@ impl VirtualizationService {
             devicetree_dump_out: dump_dt_fd,
             diamaneos_fsvm: fsvm,
         };
-        let command = CrosvmCommand::build_from(&context).or_service_specific_exception(-1)?;
+        // DiamaneOS: a VM refused for room has an error code of its own (vm_pool.rs).
+        let command = CrosvmCommand::build_from(&context).map_err(|e| {
+            Status::new_service_specific_error_str(
+                crate::vm_pool::create_vm_error_code(&e),
+                Some(format!("{e:?}")),
+            )
+        })?;
 
         // Actually start the VM.
         let crosvm_config = CrosvmConfig {
