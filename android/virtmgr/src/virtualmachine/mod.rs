@@ -45,7 +45,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use apkverify::{HashAlgorithm, V4Signature};
 use avflog::LogResult;
 use binder::{
-    self, DeathRecipient, ExceptionCode, IBinder, IntoBinderResult, ParcelFileDescriptor, Strong,
+    self, DeathRecipient, ExceptionCode, IBinder, IntoBinderResult, ParcelFileDescriptor, Status,
+    Strong,
     wait_for_interface,
 };
 use config::get_supported_os_names;
@@ -572,7 +573,13 @@ pub(crate) fn create_vm_internal(
         sched_profile: &sched_profile,
         diamaneos_fsvm: fsvm,
     };
-    let command = CrosvmCommand::build_from(context).or_service_specific_exception(-1)?;
+    // DiamaneOS: a VM refused for room has an error code of its own (vm_pool.rs).
+    let command = CrosvmCommand::build_from(context).map_err(|e| {
+        Status::new_service_specific_error_str(
+            crate::vm_pool::create_vm_error_code(&e),
+            Some(format!("{e:?}")),
+        )
+    })?;
 
     // Actually start the VM.
     let crosvm_config = CrosvmConfig {
@@ -1094,7 +1101,6 @@ fn from_aidl_cpu_options(cpu_options: &I::CpuOptions) -> Result<VmSchedProfile> 
             // TODO(ioffe): this should be specified in the aidl as well.
             use_virtfreq: true,
             boost_uclamp: cpu_options.boostUclamp,
-            ..Default::default()
         }),
         // DiamaneOS: raw VMs may ask for a vCPU count (VirtualMachineCustomImageConfig.setCpuCount). One
         // vCPU, upstream's only use, never needs the host's CPU count.
@@ -1102,11 +1108,9 @@ fn from_aidl_cpu_options(cpu_options: &I::CpuOptions) -> Result<VmSchedProfile> 
             cpu_topology: CpuTopology::VCpuTopology(VCpuTopologyConfig {
                 num_cpus: 1,
                 vcpu_affinity: None,
-                ..Default::default()
             }),
             use_virtfreq: false,
             boost_uclamp: cpu_options.boostUclamp,
-            ..Default::default()
         }),
         I::CpuTopology::CpuCount(count) => {
             let host = get_num_cpus().context("can't get number of CPUs")?;
@@ -1115,11 +1119,9 @@ fn from_aidl_cpu_options(cpu_options: &I::CpuOptions) -> Result<VmSchedProfile> 
                 cpu_topology: CpuTopology::VCpuTopology(VCpuTopologyConfig {
                     num_cpus,
                     vcpu_affinity: None,
-                    ..Default::default()
                 }),
                 use_virtfreq: false,
                 boost_uclamp: cpu_options.boostUclamp,
-                ..Default::default()
             })
         }
     }
