@@ -14,8 +14,8 @@ that embedded identity. Use the signing executable from the trusted build's otat
 The APEX carries no input-controlled role manifest and no new release key is involved.
 
 Standalone source verification and diamaneos-tools use the reviewed digests in the
-contract module. They identify the initramfs outputs of the 2026-11-24 squash sources, built
-twice with the same bytes (user set 20261125-user-c37ab2cfdd and a separate build).
+contract module. They identify the initramfs outputs of the 2026-11-29 folded sources for each
+variant (user and userdebug), built twice with the same bytes.
 These are independent of the pair's AVB descriptors and the packaged APEX. The image gate
 also retains the independent guest kernel body pin.
 
