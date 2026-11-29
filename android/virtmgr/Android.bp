@@ -166,6 +166,20 @@ rust_test_host {
     test_suites: ["general-tests"],
 }
 
+// DiamaneOS: the pool requests' refusals and the createVm error code of a refusal for room (src/vm_pool.rs).
+rust_test_host {
+    name: "virtmgr_vm_pool_test",
+    crate_name: "virtmgr_vm_pool_test",
+    srcs: ["src/vm_pool.rs"],
+    edition: "2021",
+    rustlibs: [
+        "libanyhow",
+        "liblibc",
+        "liblog_rust",
+    ],
+    test_suites: ["general-tests"],
+}
+
 // DiamaneOS: the real private-instance helpers with an AIDL shape that cannot be cloned.
 rust_test_host {
     name: "virtmgr_fsvm_instance_test",
