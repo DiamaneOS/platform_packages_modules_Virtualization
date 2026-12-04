@@ -170,6 +170,8 @@ pub const ALLOWED: &[(libc::c_long, &str)] = &[
     (libc::SYS_pwrite64, "pwrite64"),
     (libc::SYS_preadv, "preadv"),
     (libc::SYS_pwritev, "pwritev"),
+    (libc::SYS_preadv2, "preadv2"),
+    (libc::SYS_pwritev2, "pwritev2"),
     (libc::SYS_lseek, "lseek"),
     (libc::SYS_dup, "dup"),
     (libc::SYS_dup3, "dup3"),
@@ -284,6 +286,7 @@ pub const IOCTLS: &[(u32, &str)] = &[
     (iow(GH_ANDROID, 0x13, 16), "GH_VM_RECLAIM_REGION"),
     (iow(GH_ANDROID, 0x15, 40), "GH_VM_ANDROID_MAP_CMA_MEM"),
     (iow(GH_ANDROID, 0x16, 16), "GH_VM_ANDROID_SET_AUTH_TYPE"),
+    (io(GH_ANDROID, 0x17), "GH_VM_CHECK_EXTENSION"),
     // vhost-vsock, crosvm's setup, activation and reset.
     (ior(VHOST, 0x00, 8), "VHOST_GET_FEATURES"),
     (iow(VHOST, 0x00, 8), "VHOST_SET_FEATURES"),
@@ -352,6 +355,17 @@ pub fn build(default: u32) -> Vec<Insn> {
     // ENOSYS, so libc uses clone.
     p.extend([jeq(libc::SYS_clone as u32, 0, 1), ret(RET_ALLOW)]);
     p.extend([jeq(SYS_CLONE3 as u32, 0, 1), ret(RET_ERRNO | libc::ENOSYS as u32)]);
+    // Android 17 QPR2 bionic implements execve() via execveat(AT_FDCWD, path, argv, envp, 0).
+    // Allow only that form so fd-based execution (AT_EMPTY_PATH on a memfd) stays refused.
+    p.extend([
+        jeq(libc::SYS_execveat as u32, 0, 6),
+        ld(arg_lo(0)),
+        jeq(libc::AT_FDCWD as u32, 0, 3),
+        ld(arg_lo(4)),
+        jeq(0, 0, 1),
+        ret(RET_ALLOW),
+        ret(default),
+    ]);
     // fdsan's descriptor limit, nothing else.
     p.extend([
         jeq(libc::SYS_getrlimit as u32, 0, 4),
@@ -557,6 +571,7 @@ mod tests {
         assert_eq!(n("GH_ANDROID_CREATE_POOL_MEM_FD"), 0x4010_4130);
         assert_eq!(n("GH_VM_SET_USER_MEM_REGION"), 0x4020_4701);
         assert_eq!(n("GH_VM_ANDROID_MAP_CMA_MEM"), 0x4028_4115);
+        assert_eq!(n("GH_VM_CHECK_EXTENSION"), 0x4117);
         assert_eq!(n("VHOST_SET_VRING_ADDR"), 0x4028_af11);
         assert_eq!(n("BLKSSZGET"), 0x1268);
         assert_eq!(n("BLKGETSIZE64"), 0x8008_1272);
@@ -580,7 +595,18 @@ mod tests {
         assert_eq!(call(libc::SYS_clone, [libc::SIGCHLD as u64, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(call(SYS_CLONE3, [0; 6]), RET_ERRNO | libc::ENOSYS as u32);
         assert_eq!(call(libc::SYS_execve, [0; 6]), RET_ALLOW);
+        assert_eq!(
+            call(libc::SYS_execveat, [libc::AT_FDCWD as u32 as u64, 0, 0, 0, 0, 0]),
+            RET_ALLOW
+        );
         assert_eq!(call(libc::SYS_execveat, [0; 6]), RET_KILL_PROCESS);
+        assert_eq!(
+            call(
+                libc::SYS_execveat,
+                [libc::AT_FDCWD as u32 as u64, 0, 0, 0, libc::AT_EMPTY_PATH as u64, 0]
+            ),
+            RET_KILL_PROCESS
+        );
         // Unix and vsock sockets only.
         assert_eq!(call(libc::SYS_socket, [libc::AF_UNIX as u64, 5, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(call(libc::SYS_socket, [libc::AF_VSOCK as u64, 1, 0, 0, 0, 0]), RET_ALLOW);
@@ -707,6 +733,7 @@ mod tests {
             libc::SYS_getrlimit,
             libc::SYS_mlock2,
             libc::SYS_seccomp,
+            libc::SYS_execveat,
         ] {
             assert!(!nrs.contains(&nr), "{nr} must not be allowed outright");
         }
