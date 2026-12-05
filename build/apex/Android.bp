@@ -434,6 +434,25 @@ genrule {
     tools: ["guest_vm_contract_tool"],
     srcs: [":decoder_vm_initrd", ":fsvm_guest_initrd"],
     out: ["guest_vm_role_digests.py"],
-    cmd: "$(location guest_vm_contract_tool) --decoder-vm $(location :decoder_vm_initrd) " +
+    cmd: "$(location guest_vm_contract_tool) emit --decoder-vm $(location :decoder_vm_initrd) " +
         "--fsvm $(location :fsvm_guest_initrd) --out $(out)",
+}
+
+// DiamaneOS: the guest initramfs images as they go into the APEX, each first compared with its hand-renewed pin for
+// this build variant (ROLE_DIGESTS or ROLE_DIGESTS_USERDEBUG in guest_vm_contract.py). A change to what pvmfw boots
+// fails the build here with the built sizes and digests to review and renew. "m guest_vm_initrds_pinned" runs only
+// this check. diamaneos-tools compares the packaged images with the same pins again after the build.
+genrule {
+    name: "guest_vm_initrds_pinned",
+    tools: ["guest_vm_contract_tool"],
+    srcs: [":decoder_vm_initrd_api_checked", ":fsvm_guest_initrd"],
+    out: ["decoder_vm_initrd.img", "fsvm_initrd.img"],
+    cmd: "$(location guest_vm_contract_tool) check --variant " +
+        select((product_variable("debuggable"), product_variable("eng")), {
+            (true, true): "eng",
+            (true, false): "userdebug",
+            (default, default): "user",
+        }) +
+        " --decoder-vm $(location :decoder_vm_initrd_api_checked) --fsvm $(location :fsvm_guest_initrd)" +
+        " --out-dir $(genDir)",
 }
