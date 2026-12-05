@@ -61,9 +61,10 @@ prebuilt_etc {
     },
 }
 
+// Checked against its pinned role digest first (build/apex, guest_vm_initrds_pinned).
 prebuilt_etc {
     name: "decoder_vm_initrd_apex",
-    src: ":decoder_vm_initrd_api_checked",
+    src: ":guest_vm_initrds_pinned{decoder_vm_initrd.img}",
     filename: "decoder_vm_initrd.img",
 }
 

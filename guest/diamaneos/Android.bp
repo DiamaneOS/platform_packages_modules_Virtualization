@@ -68,8 +68,9 @@ prebuilt_etc {
     },
 }
 
+// Checked against its pinned role digest first (build/apex, guest_vm_initrds_pinned).
 prebuilt_etc {
     name: "fsvm_initrd",
-    src: ":fsvm_guest_initrd",
+    src: ":guest_vm_initrds_pinned{fsvm_initrd.img}",
     filename: "fsvm_initrd.img",
 }

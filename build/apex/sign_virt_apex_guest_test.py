@@ -140,7 +140,7 @@ class GuestVmSigningTest(unittest.TestCase):
         path = os.path.join(os.path.dirname(os.path.abspath(sva.__file__)), 'guest_vm_contract.py')
         with open(path, 'rb') as f:
             self.assertEqual(hashlib.sha256(f.read()).hexdigest(),
-                             '5072fd7f6b5c40dccf14e3bc4215f8e89358383833d92bd54a8938463966925a')
+                             '8e6de4f67a660742ef11dce9c0b95c7b31f57de0948cc5eca24d66507d3f6328')
 
     def test_missing_kernel_is_an_error(self):
         for role in ROLES:
