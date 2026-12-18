@@ -34,7 +34,7 @@
 set -euo pipefail
 
 # The kernel_common commit of the published arm64/Image (README.md).
-PIN=0ba0e4e7ffe3ed46ae2e67193b5c26538cfb4070
+PIN=a1873f94367de81451e72a24631818468d607195
 
 usage() { sed -n '17,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 KERNEL= AOSP= CLANG= TOOLS= OUT= JOBS= NEW=0
