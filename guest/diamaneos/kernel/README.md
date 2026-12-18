@@ -10,7 +10,7 @@ The Image is built from source with the recipe in this folder, and anyone can bu
 ## Source and toolchain
 
 - Kernel: https://github.com/DiamaneOS/kernel_common-6.18, commit
-  `0ba0e4e7ffe3ed46ae2e67193b5c26538cfb4070` (release 6.18.67). The guest kernel must have the phone kernel's
+  `7e95095fc40fefb2708f3ca4cca50cd1ffbc129d` (release 6.18.68). The guest kernel must have the phone kernel's
   release. The image checks refuse a build where they differ.
 - Compiler: the Android tree's clang prebuilt `clang-r596125` (`prebuilts/clang/host/linux-x86/clang-r596125`).
 - Build tools: the Android tree's `prebuilts/build-tools` (bison, flex, m4 and bc).
@@ -30,13 +30,12 @@ The Image is built from source with the recipe in this folder, and anyone can bu
    need must be set, and every option of `trim.list` must be gone. Three stay because Kconfig keeps them on arm64
    (`SERIAL_8250_FSL`, `POWER_SUPPLY`, `ARM_GIC_V5`), each with its reason in `trim.list`. A failed check stops the
    build.
-4. `Image` with fixed build stamps: the commit's date as the build time, and the user, host and build number the
-   published Image carries. The date is given in ISO form, because the kernel also stamps the files of its built-in
-   initramfs with it through `date -d`, which does not read Git's default date form. The release takes its suffix,
-   `-g` and the commit's first 12 hex digits, from a `localversion` file in the build folder instead of Git, as the
-   phone kernel's build does. RANDSTRUCT takes its structure layout seed from that file, so every build of the
-   commit lays out structures the same way. With that, two builds from different folders at different times give
-   the same bytes.
+4. `Image` with fixed build stamps, the ones the phone kernel's build sets: the commit's time in UTC as the build time,
+   `build` as user and host, and build number 1. The kernel also stamps the files of its built-in initramfs with that
+   time through `date -d`, which reads this form. The release takes its suffix, `-g` and the commit's first 12 hex
+   digits, from a `localversion` file in the build folder instead of Git, as the phone kernel's build does. RANDSTRUCT
+   takes its structure layout seed from that file, so every build of the commit lays out structures the same way. With
+   that, two builds from different folders at different times give the same bytes.
 
 `guest.config` is the configuration the recipe makes.
 
@@ -44,7 +43,7 @@ The Image is built from source with the recipe in this folder, and anyone can bu
 
 ```bash
 git init kernel
-git -C kernel fetch --depth 1 https://github.com/DiamaneOS/kernel_common-6.18 0ba0e4e7ffe3ed46ae2e67193b5c26538cfb4070
+git -C kernel fetch --depth 1 https://github.com/DiamaneOS/kernel_common-6.18 7e95095fc40fefb2708f3ca4cca50cd1ffbc129d
 git -C kernel checkout FETCH_HEAD
 ./build-guest-kernel.sh --kernel kernel --aosp /path/to/android-tree --out out
 sha256sum out/Image arm64/Image
@@ -58,4 +57,4 @@ published ones. `--new` builds a candidate Image from a changed recipe or commit
 
 The published Image is byte for byte what this recipe builds from the commit above with `clang-r596125`.
 
-SHA-256 of `arm64/Image`: `5d79206c2a087fe982e20b0904e59b01393a01471086d56bb4b9a6f02503ca68`
+SHA-256 of `arm64/Image`: `54804d7ffcda8286931fbc7c14e4e3da0eedea6ba85ab018d06a77acfb0939d8`

@@ -34,7 +34,7 @@
 set -euo pipefail
 
 # The kernel_common commit of the published arm64/Image (README.md).
-PIN=a1873f94367de81451e72a24631818468d607195
+PIN=7e95095fc40fefb2708f3ca4cca50cd1ffbc129d
 
 usage() { sed -n '17,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 KERNEL= AOSP= CLANG= TOOLS= OUT= JOBS= NEW=0
@@ -75,12 +75,13 @@ mkdir -p "$OUT/hostbin"
 ln -sf "$TOOLS/linux-x86/bin/gavinhoward-bc" "$OUT/hostbin/bc"
 export PATH="$CLANG/bin:$PATH:$TOOLS/linux-x86/bin:$OUT/hostbin"
 export BISON_PKGDATADIR="$TOOLS/common/bison" M4="$TOOLS/linux-x86/bin/m4"
-# Fixed build stamps: the commit's date, and the user, host and build number the published Image has. The date is in
-# ISO form because the kernel also hands it to `date -d` for the built-in initramfs, and `date -d` does not read Git's
-# default form: the initramfs would then carry the time of the build.
-export KBUILD_BUILD_TIMESTAMP="$(git -C "$KERNEL" log -1 --format=%cd --date=iso HEAD)"
+# Fixed build stamps, as the phone kernel's build sets them: the commit's time in UTC, user and host "build", build
+# number 1. The kernel also hands the time to `date -d` for the built-in initramfs, which must read it: the initramfs
+# would otherwise carry the time of the build.
+export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C TZ=UTC date -u -d "@$(git -C "$KERNEL" log -1 --format=%ct HEAD)" \
+  '+%a %b %e %H:%M:%S UTC %Y')"
 date -d "$KBUILD_BUILD_TIMESTAMP" > /dev/null || { echo "date -d does not read $KBUILD_BUILD_TIMESTAMP" >&2; exit 1; }
-export KBUILD_BUILD_USER=diamaneos-build KBUILD_BUILD_HOST=diamaneos-builder KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1
 CFG="/bin/bash $KERNEL/scripts/config"
 # The release takes its commit from the localversion file written below, as the phone kernel's build does:
 # setlocalversion finds no repository and adds no version of its own.
