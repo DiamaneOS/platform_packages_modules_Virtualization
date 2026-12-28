@@ -10,7 +10,7 @@ The Image is built from source with the recipe in this folder, and anyone can bu
 ## Source and toolchain
 
 - Kernel: https://github.com/DiamaneOS/kernel_common-6.18, commit
-  `4d43376770c160123c4736389c16c782e9015167` (release 6.18.70). The guest kernel must have the phone kernel's
+  `d56ef312a7a983f7ce39db226076a2c6a8ab7d26` (release 6.18.70). The guest kernel must have the phone kernel's
   release. The image checks refuse a build where they differ.
 - Compiler: the Android tree's clang prebuilt `clang-r596125` (`prebuilts/clang/host/linux-x86/clang-r596125`).
 - Build tools: the Android tree's `prebuilts/build-tools` (bison, flex, m4 and bc).
@@ -44,7 +44,7 @@ The Image is built from source with the recipe in this folder, and anyone can bu
 
 ```bash
 git init kernel
-git -C kernel fetch --depth 1 https://github.com/DiamaneOS/kernel_common-6.18 4d43376770c160123c4736389c16c782e9015167
+git -C kernel fetch --depth 1 https://github.com/DiamaneOS/kernel_common-6.18 d56ef312a7a983f7ce39db226076a2c6a8ab7d26
 git -C kernel checkout FETCH_HEAD
 ./build-guest-kernel.sh --kernel kernel --aosp /path/to/android-tree --out out
 sha256sum out/Image arm64/Image
@@ -58,4 +58,4 @@ published ones. `--new` builds a candidate Image from a changed recipe or commit
 
 The published Image is byte for byte what this recipe builds from the commit above with `clang-r596125`.
 
-SHA-256 of `arm64/Image`: `44a2c8535d7df5d57a77cc2097892643e6416fd4a4ba1733ab7c005731812743`
+SHA-256 of `arm64/Image`: `e48905de8a134108174975c02a25ae79d069b5a851a781c1ee0da233c998ce32`
