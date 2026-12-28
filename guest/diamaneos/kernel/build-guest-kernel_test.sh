@@ -42,8 +42,16 @@ case "${@: -1}" in
   Image) mkdir -p "$out/arch/arm64/boot"; cp "$IMAGE" "$out/arch/arm64/boot/Image" ;;
 esac
 MAKE
-# GNU date -d, as the script uses it: any date reads.
-printf '#!/bin/sh\nexit 0\n' > "$W/bin/date"
+# GNU date as the script uses it: `-u -d @SECONDS` gives $STAMP, and `-d STAMP`, the kernel's own call, reads it back as
+# $EPOCH. An empty date reads as today.
+cat > "$W/bin/date" <<'DATE'
+#!/bin/sh
+case "$1 $3" in
+  '-u @'*) echo "$STAMP" ;;
+  '-d +%s') if [ -n "$2" ]; then echo "$EPOCH"; else echo 1; fi ;;
+  *) echo "date: not a call of the script: $*" >&2; exit 1 ;;
+esac
+DATE
 printf '#!/bin/sh\necho 1\n' > "$W/bin/nproc"
 printf '#!/bin/sh\nexit 0\n' > "$W/kernel/scripts/config"
 chmod +x "$W"/clang/bin/* "$W"/tools/linux-x86/bin/* "$W"/bin/* "$W/recipe/check-guest-config.py" \
@@ -51,6 +59,8 @@ chmod +x "$W"/clang/bin/* "$W"/tools/linux-x86/bin/* "$W"/bin/* "$W/recipe/check
 git -C "$W/kernel" init -q && git -C "$W/kernel" add -A \
   && git -C "$W/kernel" -c user.name=t -c user.email=t@t commit -q -m kernel
 commit=$(git -C "$W/kernel" rev-parse HEAD)
+export STAMP='Fri Dec 18 15:26:17 UTC 2026' EPOCH
+EPOCH=$(git -C "$W/kernel" log -1 --format=%ct)
 pinned() {  # the script with PIN set to $1
   sed "s/^PIN=.*/PIN=$1/" "$HERE/build-guest-kernel.sh" > "$W/recipe/build-guest-kernel.sh"
 }
@@ -78,5 +88,8 @@ label="--new shows another Image without failing"; build 0 "$P/guest.config" "$W
 pinned 0000000000000000000000000000000000000000
 label="a checkout at another commit fails"; build 1 "$P/guest.config" "$P/arm64/Image"
 label="--new builds another commit"; build 0 "$P/guest.config" "$P/arm64/Image" --new
+pinned "$commit"
+label="an empty build stamp fails"; STAMP= build 1 "$P/guest.config" "$P/arm64/Image" --new
+label="a build stamp of another time fails"; EPOCH=1 build 1 "$P/guest.config" "$P/arm64/Image" --new
 
 [ $fails = 0 ] && echo "PASS" || { echo "FAILED $fails"; exit 1; }

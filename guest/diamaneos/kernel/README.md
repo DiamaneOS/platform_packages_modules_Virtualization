@@ -30,12 +30,13 @@ The Image is built from source with the recipe in this folder, and anyone can bu
    need must be set, and every option of `trim.list` must be gone. Three stay because Kconfig keeps them on arm64
    (`SERIAL_8250_FSL`, `POWER_SUPPLY`, `ARM_GIC_V5`), each with its reason in `trim.list`. A failed check stops the
    build.
-4. `Image` with fixed build stamps, the ones the phone kernel's build sets: the commit's time in UTC as the build time,
-   `build` as user and host, and build number 1. The kernel also stamps the files of its built-in initramfs with that
-   time through `date -d`, which reads this form. The release takes its suffix, `-g` and the commit's first 12 hex
-   digits, from a `localversion` file in the build folder instead of Git, as the phone kernel's build does. RANDSTRUCT
-   takes its structure layout seed from that file, so every build of the commit lays out structures the same way. With
-   that, two builds from different folders at different times give the same bytes.
+4. `Image` with fixed build stamps: the commit's time in UTC as the build time and `build` as user and host, as the
+   phone kernel's build sets them, and build number 1. The kernel also stamps the files of its built-in initramfs with
+   that time through `date -d`, so the script stops when the stamp does not read back as the commit's time. The release
+   takes its suffix, `-g` and the commit's first 12 hex digits, from a `localversion` file in the build folder instead
+   of Git, as the phone kernel's build does. RANDSTRUCT takes its structure layout seed from that file, so every build
+   of the commit lays out structures the same way. With that, two builds from different folders at different times give
+   the same bytes.
 
 `guest.config` is the configuration the recipe makes.
 

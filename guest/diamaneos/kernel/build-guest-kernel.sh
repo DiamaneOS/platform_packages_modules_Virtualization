@@ -75,13 +75,15 @@ mkdir -p "$OUT/hostbin"
 ln -sf "$TOOLS/linux-x86/bin/gavinhoward-bc" "$OUT/hostbin/bc"
 export PATH="$CLANG/bin:$PATH:$TOOLS/linux-x86/bin:$OUT/hostbin"
 export BISON_PKGDATADIR="$TOOLS/common/bison" M4="$TOOLS/linux-x86/bin/m4"
-# Fixed build stamps, as the phone kernel's build sets them: the commit's time in UTC, user and host "build", build
-# number 1. The kernel also hands the time to `date -d` for the built-in initramfs, which must read it: the initramfs
-# would otherwise carry the time of the build.
-export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C TZ=UTC date -u -d "@$(git -C "$KERNEL" log -1 --format=%ct HEAD)" \
-  '+%a %b %e %H:%M:%S UTC %Y')"
-date -d "$KBUILD_BUILD_TIMESTAMP" > /dev/null || { echo "date -d does not read $KBUILD_BUILD_TIMESTAMP" >&2; exit 1; }
-export KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1
+# Fixed build stamps: the commit's time in UTC and the user and host "build", in the form the phone kernel's build uses
+# (diamaneos-tools, src/diamaneos_tools/kernel_build.py), and build number 1. The kernel also hands the time to
+# `date -d` for the built-in initramfs. A stamp that the same call does not read back as the commit's time would leave
+# another time in the Image, so it stops the build here.
+commit_time=$(git -C "$KERNEL" log -1 --format=%ct HEAD)
+KBUILD_BUILD_TIMESTAMP=$(LC_ALL=C date -u -d "@$commit_time" '+%a %b %e %H:%M:%S UTC %Y')
+[ -n "$KBUILD_BUILD_TIMESTAMP" ] && [ "$(date -d "$KBUILD_BUILD_TIMESTAMP" +%s)" = "$commit_time" ] \
+  || { echo "the build stamp '$KBUILD_BUILD_TIMESTAMP' is not the commit's time $commit_time" >&2; exit 1; }
+export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1
 CFG="/bin/bash $KERNEL/scripts/config"
 # The release takes its commit from the localversion file written below, as the phone kernel's build does:
 # setlocalversion finds no repository and adds no version of its own.
